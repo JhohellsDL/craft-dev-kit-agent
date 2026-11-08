@@ -1,0 +1,16 @@
+{
+  "name": "craft-dev-kit-agent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Kit personal de reglas, skills y memoria para desarrollo asistido",
+  "bin": {
+    "craft-agent": "cli/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
