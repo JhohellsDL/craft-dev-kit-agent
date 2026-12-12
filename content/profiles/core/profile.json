@@ -1,0 +1,15 @@
+{
+  "name": "core",
+  "description": "Base agnóstica: arquitectura, capa de datos, implementación, tests, revisión de código y aprendizaje",
+  "skills": [
+    "craft-architecture",
+    "craft-build-data",
+    "craft-implement-feature",
+    "craft-review-code",
+    "craft-save-learning",
+    "craft-write-tests"
+  ],
+  "templates": {
+    "scripts/validate.sh": "templates/validate.sh"
+  }
+}

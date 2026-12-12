@@ -9,6 +9,8 @@ export const defaultSource = path.resolve(path.dirname(fileURLToPath(import.meta
 const hash = (data) => createHash('sha256').update(data).digest('hex');
 const read = (p) => fs.readFileSync(p, 'utf8');
 const json = (p) => JSON.parse(read(p));
+const validId = (x) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(x ?? '') && x.length <= 64;
+const isEphemeralSource = (p) => typeof p === 'string' && p.split(/[\\/]/).includes('_npx');
 
 function safe(root, relative) {
   if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) {
@@ -37,6 +39,26 @@ function write(root, rel, data) {
   const p = safe(root, rel);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, data);
+  if (rel.endsWith('.sh')) {
+    fs.chmodSync(p, 0o755);
+  }
+}
+
+function pruneEmptyParents(root, rel, stopDirs) {
+  const stops = new Set(stopDirs.map((d) => path.resolve(root, d)));
+  let dir = path.dirname(safe(root, rel));
+  while (dir.startsWith(root) && dir !== root && !stops.has(dir)) {
+    try {
+      if (fs.readdirSync(dir).length === 0) {
+        fs.rmdirSync(dir);
+        dir = path.dirname(dir);
+      } else {
+        break;
+      }
+    } catch {
+      break;
+    }
+  }
 }
 
 function files(root, dir) {
@@ -66,8 +88,87 @@ function kitRoot(p) {
   return root;
 }
 
-function build(source, targets, profile = 'react-native') {
+export function listProfiles(source = defaultSource) {
+  const base = kitRoot(source);
+  const dir = safe(base, 'content/profiles');
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && fs.existsSync(safe(base, `content/profiles/${d.name}/profile.json`)))
+    .map((d) => {
+      const cfg = json(safe(base, `content/profiles/${d.name}/profile.json`));
+      return {
+        name: d.name,
+        description: cfg.description ?? '',
+      };
+    })
+    .sort((a, b) => {
+      if (a.name === 'core') return -1;
+      if (b.name === 'core') return 1;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+export function loadProfile(source, profileName, visited = new Set()) {
+  if (!validId(profileName)) {
+    throw Error(`Perfil inválido: ${profileName}`);
+  }
+  if (visited.has(profileName)) {
+    throw Error(`Ciclo detectado en extends del perfil: ${profileName}`);
+  }
+  visited.add(profileName);
+
+  const profileJsonPath = safe(source, `content/profiles/${profileName}/profile.json`);
+  if (!fs.existsSync(profileJsonPath)) {
+    const available = listProfiles(source).map((p) => p.name).join(', ');
+    throw Error(`Perfil desconocido: ${profileName}. Disponibles: ${available}`);
+  }
+
+  const cfg = json(profileJsonPath);
+  const parent = cfg.extends ? loadProfile(source, cfg.extends, visited) : {
+    skills: [],
+    ruleFiles: [],
+    templates: {},
+  };
+
+  const skills = [...parent.skills];
+  for (const skill of cfg.skills ?? []) {
+    if (!validId(skill) || !fs.existsSync(safe(source, `content/skills/${skill}/SKILL.md`))) {
+      throw Error(`Skill inválido o inexistente en perfil ${profileName}: ${skill}`);
+    }
+    if (!skills.includes(skill)) {
+      skills.push(skill);
+    }
+  }
+
+  const ruleFiles = [...parent.ruleFiles];
+  if (cfg.rules) {
+    const relRule = `content/profiles/${profileName}/${cfg.rules}`;
+    if (!fs.existsSync(safe(source, relRule))) {
+      throw Error(`Reglas faltantes en perfil ${profileName}: ${relRule}`);
+    }
+    ruleFiles.push(relRule);
+  }
+
+  const templates = { ...parent.templates };
+  for (const [destRel, srcRel] of Object.entries(cfg.templates ?? {})) {
+    const fullSrcRel = `content/profiles/${profileName}/${srcRel}`;
+    if (!fs.existsSync(safe(source, fullSrcRel))) {
+      throw Error(`Template faltante en perfil ${profileName}: ${fullSrcRel}`);
+    }
+    templates[destRel] = fullSrcRel;
+  }
+
+  return {
+    name: profileName,
+    description: cfg.description ?? '',
+    skills,
+    ruleFiles,
+    templates,
+  };
+}
+
+function build(source, targets, profileName = 'react-native') {
   const out = {};
+  const prof = loadProfile(source, profileName);
   let body = '# Craft Dev Kit Agent\n\n';
 
   // Reglas generales
@@ -75,22 +176,30 @@ function build(source, targets, profile = 'react-native') {
     body += read(safe(source, rel)) + '\n\n';
   }
 
-  // Reglas del perfil técnico
-  const profileRules = safe(source, `content/profiles/${profile}/rules.md`);
-  if (!fs.existsSync(profileRules)) {
-    throw Error(`Perfil desconocido o sin reglas: ${profile}`);
+  // Reglas del perfil técnico (si el perfil define rules.md)
+  for (const relRule of prof.ruleFiles) {
+    body += read(safe(source, relRule)) + '\n';
   }
-  body += read(profileRules) + '\n';
+
+  const adapterSkillDirs = new Set();
 
   // Ensamblar para cada adaptador de asistente
   for (const target of targets) {
     const cfg = json(safe(source, `adapters/${target}/config.json`));
+    adapterSkillDirs.add(cfg.skills);
     out[cfg.instructions] = read(safe(source, `adapters/${target}/header.md`)) + '\n' + body;
-    for (const rel of files(source, 'content/skills')) {
-      out[cfg.skills + '/' + rel.slice('content/skills/'.length)] = read(safe(source, rel));
+    for (const skill of prof.skills) {
+      for (const rel of files(source, `content/skills/${skill}`)) {
+        out[cfg.skills + '/' + rel.slice('content/skills/'.length)] = read(safe(source, rel));
+      }
     }
   }
-  return out;
+
+  return {
+    desired: out,
+    profile: prof,
+    adapterSkillDirs: [...adapterSkillDirs],
+  };
 }
 
 function existingSkills(root, desired = {}) {
@@ -106,7 +215,7 @@ function existingSkills(root, desired = {}) {
   return found;
 }
 
-function transaction(root, changes, kind) {
+function transaction(root, changes, kind, pruneStopDirs = []) {
   const entries = Object.entries(changes)
     .map(([rel, after]) => {
       const p = safe(root, rel);
@@ -130,6 +239,9 @@ function transaction(root, changes, kind) {
       done.push(e);
       if (e.after === null) {
         fs.rmSync(safe(root, e.rel), { force: true });
+        if (pruneStopDirs.length) {
+          pruneEmptyParents(root, e.rel, pruneStopDirs);
+        }
       } else {
         write(root, e.rel, e.after);
       }
@@ -149,14 +261,32 @@ function transaction(root, changes, kind) {
   return id;
 }
 
+function skillNameFromPath(rel, skillDirs) {
+  for (const dir of skillDirs) {
+    const prefix = dir + '/';
+    if (rel.startsWith(prefix)) {
+      const rest = rel.slice(prefix.length);
+      const slash = rest.indexOf('/');
+      if (slash > 0) return rest.slice(0, slash);
+    }
+  }
+  return null;
+}
+
 export function install({
   project,
   source = defaultSource,
-  target = 'both',
+  target,
+  adapter,
   profile,
   dryRun = false,
   update = false,
 }) {
+  if (target && adapter && target !== adapter) {
+    throw Error('No combines --target y --adapter con valores distintos.');
+  }
+  const requestedTarget = adapter ?? target ?? 'both';
+
   const root = fs.realpathSync(project);
   const base = kitRoot(source);
 
@@ -190,20 +320,44 @@ export function install({
     ? ['copilot', 'antigravity', ...availableAdapters.filter((a) => a !== 'copilot' && a !== 'antigravity')]
     : availableAdapters;
 
-  const targets = previous?.targets ?? (target === 'both' ? defaultBoth : [target]);
+  const targets = previous?.targets ?? (requestedTarget === 'both' ? defaultBoth : [requestedTarget]);
   if (!Array.isArray(targets) || !targets.length || targets.some((t) => !availableAdapters.includes(t))) {
     throw Error('Target inválido.');
   }
-  if (previous && !update && target !== 'both' && !targets.includes(target)) {
+  if (previous && !update && requestedTarget !== 'both' && !targets.includes(requestedTarget)) {
     throw Error('No se cambia target en una instalación existente.');
   }
 
   const activeProfile = previous?.profile ?? (profile || 'react-native');
-  const desired = build(base, targets, activeProfile);
+  const { desired, profile: resolvedProfile, adapterSkillDirs } = build(base, targets, activeProfile);
   const conflicts = [];
+  const removals = [];
+  const preserved = [];
 
-  if (previous && Object.keys(previous.files ?? {}).some((p) => !(p in desired))) {
-    throw Error('Esta versión no migra eliminaciones ni cambios de rutas. Revisar manualmente.');
+  if (previous) {
+    const previousSkills = Array.isArray(previous.skills) ? new Set(previous.skills) : null;
+    for (const [rel, digest] of Object.entries(previous.files ?? {})) {
+      if (rel in desired) continue;
+
+      const removedSkill = skillNameFromPath(rel, adapterSkillDirs);
+      const isManagedRemovedSkill =
+        removedSkill !== null &&
+        !resolvedProfile.skills.includes(removedSkill) &&
+        (previousSkills === null || previousSkills.has(removedSkill));
+
+      if (!isManagedRemovedSkill) {
+        throw Error('Esta versión no migra eliminaciones ni cambios de rutas. Revisar manualmente.');
+      }
+
+      const p = safe(root, rel);
+      if (!fs.existsSync(p)) continue;
+
+      if (previous.ownership?.[rel] === true && hash(read(p)) === digest) {
+        removals.push(rel);
+      } else {
+        preserved.push(rel);
+      }
+    }
   }
 
   for (const [rel, data] of Object.entries(desired)) {
@@ -228,6 +382,10 @@ export function install({
     initial['.ai-kit/memory/' + path.basename(rel)] = read(safe(base, rel));
   }
 
+  for (const [destRel, srcRel] of Object.entries(resolvedProfile.templates)) {
+    initial[destRel] = read(safe(base, srcRel));
+  }
+
   for (const rel of [...Object.keys(initial), '.ai-kit/source.local.json']) {
     safe(root, rel);
   }
@@ -246,7 +404,11 @@ export function install({
   if (dryRun) {
     return {
       dryRun: true,
+      profile: activeProfile,
+      skills: resolvedProfile.skills,
       changed,
+      removed: removals,
+      preserved,
       targets,
       source: base,
       existingSkills: existingSkills(root, desired),
@@ -254,6 +416,9 @@ export function install({
   }
 
   const changes = { ...desired };
+  for (const rel of removals) {
+    changes[rel] = null;
+  }
   for (const [rel, data] of Object.entries(initial)) {
     if (!fs.existsSync(safe(root, rel))) changes[rel] = data;
   }
@@ -267,7 +432,9 @@ export function install({
       .map((x) => '\n' + x + '\n')
       .join('');
 
-  changes['.ai-kit/source.local.json'] = JSON.stringify({ source: base }, null, 2) + '\n';
+  if (!isEphemeralSource(base)) {
+    changes['.ai-kit/source.local.json'] = JSON.stringify({ source: base }, null, 2) + '\n';
+  }
 
   const ownership = Object.fromEntries(
     Object.keys(desired).map((rel) => [
@@ -289,6 +456,7 @@ export function install({
         version: json(safe(base, 'package.json')).version,
         profile: activeProfile,
         targets,
+        skills: resolvedProfile.skills,
         files: Object.fromEntries(Object.entries(desired).map(([p, d]) => [p, hash(d)])),
         ownership,
       },
@@ -296,9 +464,13 @@ export function install({
       2
     ) + '\n';
 
-  const history = transaction(root, changes, update ? 'update' : 'install');
+  const history = transaction(root, changes, update ? 'update' : 'install', adapterSkillDirs);
   return {
+    profile: activeProfile,
+    skills: resolvedProfile.skills,
     changed,
+    removed: removals,
+    preserved,
     targets,
     version: json(safe(base, 'package.json')).version,
     history,
@@ -386,9 +558,28 @@ export function configure({ source }) {
 
 export function resolveSource(project, explicit) {
   if (explicit) return explicit;
+  if (isEphemeralSource(defaultSource)) return defaultSource;
+
   const p = safe(fs.realpathSync(project), '.ai-kit/source.local.json');
-  if (fs.existsSync(p)) return json(p).source;
-  if (fs.existsSync(configPath())) return json(configPath()).source;
+  if (fs.existsSync(p)) {
+    const saved = json(p).source;
+    if (saved && !isEphemeralSource(saved) && fs.existsSync(saved)) {
+      return saved;
+    }
+  }
+
+  try {
+    const cfgFile = configPath();
+    if (fs.existsSync(cfgFile)) {
+      const saved = json(cfgFile).source;
+      if (saved && fs.existsSync(saved)) {
+        return saved;
+      }
+    }
+  } catch {
+    // Ignorar configuración global inaccesible o inválida y usar defaultSource
+  }
+
   return defaultSource;
 }
 
@@ -405,12 +596,11 @@ export function promote({ project, source, id, file, apply = false, skill, expec
     throw Error('Base y proyecto deben ser distintos.');
   }
 
-  const valid = (x) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(x ?? '') && x.length <= 64;
-  if (!valid(id)) {
+  if (!validId(id)) {
     throw Error('ID inválido');
   }
 
-  if (skill && (!valid(skill) || !fs.existsSync(safe(base, `content/skills/${skill}/SKILL.md`)))) {
+  if (skill && (!validId(skill) || !fs.existsSync(safe(base, `content/skills/${skill}/SKILL.md`)))) {
     throw Error('Skill inexistente; proponer uno nuevo requiere revisión separada.');
   }
 

@@ -1,17 +1,17 @@
-# Criterios para la Capa de Datos (Data Layer) en React Native
+# Criterios para la Capa de Datos (Data Layer)
 
-Esta guía establece el protocolo técnico para implementar adaptadores de API, clientes HTTP, almacenamiento local y mapeo de datos en proyectos móviles.
+Esta guía establece el protocolo técnico agnóstico para implementar adaptadores de datos, clientes HTTP, repositorios de base de datos, persistencia y mapeo de contratos en cualquier perfil (backend, frontend o móvil).
 
 ---
 
 ## 1. Separación Estricta: DTOs vs Entidades de Dominio
 
-En aplicaciones móviles, el backend suele evolucionar de forma independiente o devolver formatos heredados (`snake_case`, IDs numéricos, estructuras redundantes).
-- **DTO (*Data Transfer Object*)**: Representa exactamente la respuesta cruda de la API o base de datos externa.
-- **Entidad de Dominio**: El modelo limpio, tipado y validado que utiliza la aplicación.
+Las fuentes de datos externas (APIs REST/GraphQL, tablas SQL, documentos NoSQL o servicios de terceros) evolucionan de forma independiente o devuelven formatos heredados (`snake_case`, códigos abreviados, estructuras acopladas al esquema de transporte).
+- **DTO (*Data Transfer Object*)**: Representa exactamente la estructura cruda de entrada o salida de la fuente externa.
+- **Entidad de Dominio**: El modelo limpio, tipado y validado que utiliza la lógica de negocio de la aplicación.
 
 ### Regla de oro del Mapeo:
-**Prohibido pasar DTOs crudos a los hooks o pantallas.** Toda respuesta debe pasar por un mapper explícito antes de salir de la capa `data/`.
+**Prohibido filtrar DTOs crudos fuera de la capa `data/`.** Toda respuesta externa debe pasar por un mapper explícito (función pura) antes de llegar al dominio, servicios o presentación.
 
 ```typescript
 // data/order.dto.ts
@@ -52,40 +52,41 @@ export function toDomainOrder(dto: OrderDto): Order {
 
 ---
 
-## 2. Resiliencia de Red y Errores Tipados
+## 2. Resiliencia, Timeouts y Errores Tipados
 
-En dispositivos móviles, las conexiones se degradan o interrumpen frecuentemente (túneles, ascensores, cambio de Wi-Fi a 4G).
-- **Timeouts obligatorios**: Toda petición debe tener un timeout máximo (ej. 10–15 segundos) mediante `AbortSignal.timeout()` o configuración de cliente.
-- **Clasificación de errores**:
-  ```typescript
-  export class NetworkError extends Error {
-    constructor(message = 'Sin conexión a internet') {
-      super(message);
-      this.name = 'NetworkError';
-    }
-  }
+Toda llamada de E/S (red, base de datos, servicios externos) puede fallar o quedar colgada:
+- **Timeouts obligatorios**: Configurar un límite explícito (ej. `AbortSignal.timeout()` o timeout del cliente/pool) para evitar bloqueos indefinidos.
+- **Cancelación**: Propagar `AbortSignal` cuando el consumidor pueda cancelar la operación.
+- **Errores tipados**: Traducir errores de infraestructura (HTTP 4xx/5xx, timeouts, violaciones de unicidad en DB) a errores de dominio o aplicación con contexto seguro, sin filtrar detalles internos ni stack traces hacia consumidores externos.
 
-  export class UnauthorizedError extends Error {
-    constructor(message = 'Sesión expirada') {
-      super(message);
-      this.name = 'UnauthorizedError';
-    }
+```typescript
+export class ExternalServiceError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode?: number,
+    public readonly cause?: unknown
+  ) {
+    super(message);
+    this.name = 'ExternalServiceError';
   }
-  ```
-- **Manejo de `401 Unauthorized`**:
-  - Si la API responde 401, el cliente debe intentar renovar el token con el *Refresh Token* o disparar un evento global de cierre de sesión para redirigir al login limpiamente.
+}
+
+export class UnauthorizedError extends Error {
+  constructor(message = 'No autorizado') {
+    super(message);
+    this.name = 'UnauthorizedError';
+  }
+}
+```
 
 ---
 
-## 3. Estrategia de Almacenamiento Local Móvil
+## 3. Persistencia y Seguridad según Perfil
 
-No todo almacenamiento es igual en React Native:
-
-| Tipo de Dato | Destino Recomendado | Razón |
-|---|---|---|
-| **Tokens JWT, Refresh Tokens, Credenciales** | `expo-secure-store` / `react-native-keychain` | Cifrado por hardware (iOS Keychain / Android Keystore). Prohibido guardarlos en storage plano. |
-| **Caché de datos, Preferencias, Flags** | `react-native-mmkv` / `@react-native-async-storage` | Almacenamiento rápido en disco / memoria clave-valor. |
-| **Colecciones offline grandes** | `WatermelonDB` / `op-sqlite` | Bases de datos relacionales locales para modo offline-first. |
+Elegir el mecanismo de persistencia y resguardo de secretos acorde al perfil activo del proyecto:
+- **Backend**: Consultas parametrizadas o repositorios ORM tipados, transacciones explícitas en escrituras multi-paso y credenciales exclusivamente desde variables de entorno o secret manager.
+- **React Native / Móvil**: Revisar las reglas del perfil `react-native` para almacenamiento cifrado de credenciales (Keychain/Keystore) y storage local.
+- **Frontend Web**: Evitar guardar tokens sensibles en `localStorage` cuando existan cookies `HttpOnly` y gestionar caché/estado remoto con políticas claras de invalidación.
 
 ---
 
@@ -98,45 +99,39 @@ La clase o módulo en `data/` implementa la interfaz declarada en `domain/models
 import type { Order, OrderRepository } from '../domain/models';
 import type { OrderDto } from './order.dto';
 import { toDomainOrder } from './order.mapper';
+import { ExternalServiceError, UnauthorizedError } from './errors';
 
-export class ApiOrderRepository implements OrderRepository {
+export class HttpOrderRepository implements OrderRepository {
   constructor(
     private readonly baseUrl: string,
     private readonly getAuthToken: () => Promise<string | null>
   ) {}
 
-  async getOrders(): Promise<Order[]> {
+  async getOrders(signal?: AbortSignal): Promise<Order[]> {
     const token = await this.getAuthToken();
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const timeoutSignal = AbortSignal.timeout(12000);
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, timeoutSignal])
+      : timeoutSignal;
 
-    try {
-      const response = await fetch(`${this.baseUrl}/orders`, {
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        signal: controller.signal,
-      });
+    const response = await fetch(`${this.baseUrl}/orders`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      signal: combinedSignal,
+    });
 
-      if (response.status === 401) {
-        throw new Error('Sesión expirada');
-      }
-
-      if (!response.ok) {
-        throw new Error(`Error en servidor: ${response.status}`);
-      }
-
-      const dtos: OrderDto[] = await response.json();
-      return dtos.map(toDomainOrder);
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
-        throw new Error('Tiempo de espera agotado');
-      }
-      throw err;
-    } finally {
-      clearTimeout(timeout);
+    if (response.status === 401) {
+      throw new UnauthorizedError();
     }
+
+    if (!response.ok) {
+      throw new ExternalServiceError(`Error remoto: ${response.status}`, response.status);
+    }
+
+    const dtos: OrderDto[] = await response.json();
+    return dtos.map(toDomainOrder);
   }
 }
 ```
@@ -144,9 +139,8 @@ export class ApiOrderRepository implements OrderRepository {
 ---
 
 ## 5. Checklist de la Capa de Datos
-- [ ] ¿Los DTOs están claramente tipados y separados de las entidades de dominio?
-- [ ] ¿Existe una función mapper que transforme los datos antes de exponerlos al caso de uso o hook?
-- [ ] ¿Las peticiones HTTP tienen timeout y cancelan señales activas?
-- [ ] ¿Los tokens sensibles se guardan en almacenamiento cifrado (Keychain/Keystore)?
-- [ ] ¿La clase o módulo de repositorio implementa la interfaz del dominio sin acoplar la UI a la API?
-
+- [ ] ¿Los DTOs/esquemas externos están claramente tipados y separados de las entidades de dominio?
+- [ ] ¿Existe una función mapper pura que transforme los datos antes de exponerlos fuera de `data/`?
+- [ ] ¿Las operaciones de red/DB tienen timeouts, propagación de cancelación y manejo de errores tipados?
+- [ ] ¿Las credenciales y tokens se manejan de forma segura sin quedar expuestos en texto plano ni logs?
+- [ ] ¿El repositorio implementa la interfaz del dominio sin acoplar la lógica de negocio a la infraestructura?

@@ -1,0 +1,7 @@
+{
+  "name": "backend",
+  "description": "Servicios, APIs y procesos backend (Core sin skills de UI)",
+  "extends": "core",
+  "skills": [],
+  "rules": "rules.md"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "frontend",
+  "description": "Aplicaciones web frontend (Core + skills de UI)",
+  "extends": "core",
+  "skills": [
+    "craft-build-components",
+    "craft-build-screens",
+    "craft-review-ui",
+    "craft-write-hooks"
+  ],
+  "rules": "rules.md"
+}
