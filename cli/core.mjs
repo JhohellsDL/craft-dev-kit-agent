@@ -12,6 +12,9 @@ const json = (p) => JSON.parse(read(p));
 const validId = (x) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(x ?? '') && x.length <= 64;
 const isEphemeralSource = (p) => typeof p === 'string' && p.split(/[\\/]/).includes('_npx');
 
+const EXCLUDE_START = '# >>> craft-dev-kit-agent (local-only)';
+const EXCLUDE_END = '# <<< craft-dev-kit-agent';
+
 function safe(root, relative) {
   if (path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) {
     throw Error('Ruta no permitida: ' + relative);
@@ -88,6 +91,40 @@ function kitRoot(p) {
   return root;
 }
 
+function upsertExcludeBlock(current, patterns) {
+  const block = [EXCLUDE_START, ...patterns, EXCLUDE_END].join('\n');
+  const startIdx = current.indexOf(EXCLUDE_START);
+  const endIdx = current.indexOf(EXCLUDE_END);
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const before = current.slice(0, startIdx).replace(/\n*$/, '');
+    const after = current.slice(endIdx + EXCLUDE_END.length).replace(/^\n*/, '');
+    return [before, block, after].filter(Boolean).join('\n') + '\n';
+  }
+  const base = current.replace(/\n*$/, '');
+  return (base ? base + '\n\n' : '') + block + '\n';
+}
+
+function removeExcludeBlock(current) {
+  const startIdx = current.indexOf(EXCLUDE_START);
+  const endIdx = current.indexOf(EXCLUDE_END);
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+    return current;
+  }
+  const before = current.slice(0, startIdx).replace(/\n*$/, '');
+  const after = current.slice(endIdx + EXCLUDE_END.length).replace(/^\n*/, '');
+  const merged = [before, after].filter(Boolean).join('\n');
+  return merged ? merged + '\n' : '';
+}
+
+function validateGitExclude(root) {
+  const gitDir = safe(root, '.git');
+  if (!fs.existsSync(gitDir) || !fs.statSync(gitDir).isDirectory()) {
+    throw Error('El modo --local-only requiere un repositorio Git inicializado (.git).');
+  }
+  safe(root, '.git/info/exclude');
+  return '.git/info/exclude';
+}
+
 export function listProfiles(source = defaultSource) {
   const base = kitRoot(source);
   const dir = safe(base, 'content/profiles');
@@ -125,6 +162,7 @@ export function loadProfile(source, profileName, visited = new Set()) {
   const cfg = json(profileJsonPath);
   const parent = cfg.extends ? loadProfile(source, cfg.extends, visited) : {
     skills: [],
+    agents: [],
     ruleFiles: [],
     templates: {},
   };
@@ -136,6 +174,16 @@ export function loadProfile(source, profileName, visited = new Set()) {
     }
     if (!skills.includes(skill)) {
       skills.push(skill);
+    }
+  }
+
+  const agents = [...parent.agents];
+  for (const agent of cfg.agents ?? []) {
+    if (!validId(agent) || !fs.existsSync(safe(source, `content/agents/${agent}.md`))) {
+      throw Error(`Agente inválido o inexistente en perfil ${profileName}: ${agent}`);
+    }
+    if (!agents.includes(agent)) {
+      agents.push(agent);
     }
   }
 
@@ -161,6 +209,7 @@ export function loadProfile(source, profileName, visited = new Set()) {
     name: profileName,
     description: cfg.description ?? '',
     skills,
+    agents,
     ruleFiles,
     templates,
   };
@@ -182,15 +231,34 @@ function build(source, targets, profileName = 'react-native') {
   }
 
   const adapterSkillDirs = new Set();
+  const adapterAgentSpecs = [];
+  const excludePatterns = new Set(['.ai-kit/']);
+
+  for (const destRel of Object.keys(prof.templates)) {
+    excludePatterns.add(destRel);
+  }
 
   // Ensamblar para cada adaptador de asistente
   for (const target of targets) {
     const cfg = json(safe(source, `adapters/${target}/config.json`));
     adapterSkillDirs.add(cfg.skills);
+    excludePatterns.add(cfg.instructions);
+    excludePatterns.add(cfg.skills + '/');
+
     out[cfg.instructions] = read(safe(source, `adapters/${target}/header.md`)) + '\n' + body;
+
     for (const skill of prof.skills) {
       for (const rel of files(source, `content/skills/${skill}`)) {
         out[cfg.skills + '/' + rel.slice('content/skills/'.length)] = read(safe(source, rel));
+      }
+    }
+
+    if (cfg.agents && prof.agents.length) {
+      const ext = cfg.agentExt ?? '.md';
+      adapterAgentSpecs.push({ dir: cfg.agents, ext });
+      excludePatterns.add(cfg.agents + '/');
+      for (const agent of prof.agents) {
+        out[`${cfg.agents}/${agent}${ext}`] = read(safe(source, `content/agents/${agent}.md`));
       }
     }
   }
@@ -199,6 +267,8 @@ function build(source, targets, profileName = 'react-native') {
     desired: out,
     profile: prof,
     adapterSkillDirs: [...adapterSkillDirs],
+    adapterAgentSpecs,
+    excludePatterns: [...excludePatterns].sort(),
   };
 }
 
@@ -273,12 +343,24 @@ function skillNameFromPath(rel, skillDirs) {
   return null;
 }
 
+function agentNameFromPath(rel, agentSpecs) {
+  for (const { dir, ext } of agentSpecs) {
+    const prefix = dir + '/';
+    if (rel.startsWith(prefix) && rel.endsWith(ext)) {
+      const rest = rel.slice(prefix.length, rel.length - ext.length);
+      if (rest && !rest.includes('/')) return rest;
+    }
+  }
+  return null;
+}
+
 export function install({
   project,
   source = defaultSource,
   target,
   adapter,
   profile,
+  localOnly,
   dryRun = false,
   update = false,
 }) {
@@ -328,14 +410,26 @@ export function install({
     throw Error('No se cambia target en una instalación existente.');
   }
 
+  const isLocalOnly = localOnly ?? previous?.localOnly ?? false;
+  const excludeRel = isLocalOnly ? validateGitExclude(root) : null;
+
   const activeProfile = previous?.profile ?? (profile || 'react-native');
-  const { desired, profile: resolvedProfile, adapterSkillDirs } = build(base, targets, activeProfile);
+  const {
+    desired,
+    profile: resolvedProfile,
+    adapterSkillDirs,
+    adapterAgentSpecs,
+    excludePatterns,
+  } = build(base, targets, activeProfile);
+
   const conflicts = [];
   const removals = [];
   const preserved = [];
 
   if (previous) {
     const previousSkills = Array.isArray(previous.skills) ? new Set(previous.skills) : null;
+    const previousAgents = Array.isArray(previous.agents) ? new Set(previous.agents) : null;
+
     for (const [rel, digest] of Object.entries(previous.files ?? {})) {
       if (rel in desired) continue;
 
@@ -345,7 +439,13 @@ export function install({
         !resolvedProfile.skills.includes(removedSkill) &&
         (previousSkills === null || previousSkills.has(removedSkill));
 
-      if (!isManagedRemovedSkill) {
+      const removedAgent = agentNameFromPath(rel, adapterAgentSpecs);
+      const isManagedRemovedAgent =
+        removedAgent !== null &&
+        !resolvedProfile.agents.includes(removedAgent) &&
+        (previousAgents === null || previousAgents.has(removedAgent));
+
+      if (!isManagedRemovedSkill && !isManagedRemovedAgent) {
         throw Error('Esta versión no migra eliminaciones ni cambios de rutas. Revisar manualmente.');
       }
 
@@ -401,12 +501,19 @@ export function install({
     .filter(([rel, data]) => !fs.existsSync(safe(root, rel)) || read(safe(root, rel)) !== data)
     .map(([rel]) => rel);
 
+  const initialCreated = Object.keys(initial)
+    .filter((rel) => rel !== '.ai-kit/.gitignore' && !fs.existsSync(safe(root, rel)))
+    .sort();
+
   if (dryRun) {
     return {
       dryRun: true,
       profile: activeProfile,
       skills: resolvedProfile.skills,
+      agents: resolvedProfile.agents,
+      localOnly: isLocalOnly,
       changed,
+      initial: initialCreated,
       removed: removals,
       preserved,
       targets,
@@ -432,6 +539,12 @@ export function install({
       .map((x) => '\n' + x + '\n')
       .join('');
 
+  if (excludeRel) {
+    const excludePath = safe(root, excludeRel);
+    const currentExclude = fs.existsSync(excludePath) ? read(excludePath) : '';
+    changes[excludeRel] = upsertExcludeBlock(currentExclude, excludePatterns);
+  }
+
   if (!isEphemeralSource(base)) {
     changes['.ai-kit/source.local.json'] = JSON.stringify({ source: base }, null, 2) + '\n';
   }
@@ -456,7 +569,9 @@ export function install({
         version: json(safe(base, 'package.json')).version,
         profile: activeProfile,
         targets,
+        localOnly: isLocalOnly,
         skills: resolvedProfile.skills,
+        agents: resolvedProfile.agents,
         files: Object.fromEntries(Object.entries(desired).map(([p, d]) => [p, hash(d)])),
         ownership,
       },
@@ -464,11 +579,15 @@ export function install({
       2
     ) + '\n';
 
-  const history = transaction(root, changes, update ? 'update' : 'install', adapterSkillDirs);
+  const pruneStopDirs = [...adapterSkillDirs, ...adapterAgentSpecs.map((s) => s.dir)];
+  const history = transaction(root, changes, update ? 'update' : 'install', pruneStopDirs);
   return {
     profile: activeProfile,
     skills: resolvedProfile.skills,
+    agents: resolvedProfile.agents,
+    localOnly: isLocalOnly,
     changed,
+    initial: initialCreated,
     removed: removals,
     preserved,
     targets,
@@ -501,13 +620,31 @@ export function uninstall({ project, dryRun = false }) {
 
   changes['.ai-kit/manifest.json'] = null;
 
+  let cleanedExclude = false;
+  if (m.localOnly === true) {
+    const excludePath = safe(root, '.git/info/exclude');
+    if (fs.existsSync(excludePath)) {
+      const current = read(excludePath);
+      const updated = removeExcludeBlock(current);
+      if (updated !== current) {
+        changes['.git/info/exclude'] = updated;
+        cleanedExclude = true;
+      }
+    }
+  }
+
+  const removedFiles = Object.entries(changes)
+    .filter(([, after]) => after === null)
+    .map(([rel]) => rel);
+
   if (dryRun) {
-    return { dryRun, removed: Object.keys(changes), preserved };
+    return { dryRun, removed: removedFiles, preserved, cleanedExclude };
   }
 
   return {
-    removed: Object.keys(changes),
+    removed: removedFiles,
     preserved,
+    cleanedExclude,
     history: transaction(root, changes, 'uninstall'),
     note: 'Memoria, reglas locales y respaldos conservados. Archivos retenidos pueden seguir activos en el IDE; revisar antes de retirarlos manualmente.',
   };

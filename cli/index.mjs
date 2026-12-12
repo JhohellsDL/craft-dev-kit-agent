@@ -13,21 +13,23 @@ import {
   listProfiles,
 } from './core.mjs';
 
-const help = `Craft Dev Kit Agent 0.3.0 (Node >=22)
+const help = `Craft Dev Kit Agent 0.4.0 (Node >=22)
 Uso directo con npx:
-  npx github:jhohellsdl/craft-dev-kit-agent install --profile <core|react-native|backend|frontend> --adapter <antigravity|copilot|both>
-  npx github:jhohellsdl/craft-dev-kit-agent update
+  npx github:jhohellsdl/craft-dev-kit-agent install --profile <core|react-native|backend|frontend> --adapter <antigravity|copilot|both> [--local-only] [--dry-run]
+  npx github:jhohellsdl/craft-dev-kit-agent update [--dry-run]
 
 Comandos locales:
   craft-agent config --source /ruta/base
-  craft-agent install --project . [--profile core|react-native|backend|frontend] [--adapter antigravity|copilot|both] [--source /ruta/base] [--dry-run]
-  craft-agent update --project . [--source /ruta/base] [--dry-run]
-  craft-agent promote --project . --id regla --file propuesta.md [--skill craft-build-screens] [--expected-hash SHA256] [--source /ruta/base] [--apply]
-  craft-agent uninstall --project . [--dry-run]
-  craft-agent rollback --project . --id ID_RESPALDO [--dry-run]
+  craft-agent install --project . [--profile core|react-native|backend|frontend] [--adapter antigravity|copilot|both] [--local-only] [--source /ruta/base] [--dry-run] [--json]
+  craft-agent update --project . [--source /ruta/base] [--dry-run] [--json]
+  craft-agent promote --project . --id regla --file propuesta.md [--skill craft-build-screens] [--expected-hash SHA256] [--source /ruta/base] [--apply] [--json]
+  craft-agent uninstall --project . [--dry-run] [--json]
+  craft-agent rollback --project . --id ID_RESPALDO [--dry-run] [--json]
 
 Notas:
 - --target es alias retrocompatible de --adapter.
+- --local-only excluye los archivos del kit en .git/info/exclude sin tocar .gitignore.
+- --json fuerza salida JSON; en terminal interactiva muestra resumen legible.
 - En terminal interactiva, install sin --profile muestra selector de perfil.
 - Promote previsualiza por defecto; --apply guarda en base y proyecto actual.
 - No ejecuta Git ni llamadas de red.`;
@@ -52,6 +54,54 @@ async function promptProfile(source) {
   }
 }
 
+function formatSummary(command, r) {
+  if (command === 'install' || command === 'update') {
+    const mode = r.dryRun ? '[DRY-RUN] ' : '';
+    const lines = [
+      `${mode}Craft Dev Kit Agent — ${command} (${r.profile})`,
+      `  Adaptadores : ${r.targets.join(', ')}`,
+      `  Skills (${r.skills.length})  : ${r.skills.join(', ')}`,
+      `  Agentes (${r.agents.length}) : ${r.agents.join(', ') || '(ninguno)'}`,
+      `  Modo local  : ${r.localOnly ? 'sí (.git/info/exclude)' : 'no'}`,
+      `  Gestionados : ${r.changed.length} archivo(s) ${r.dryRun ? 'por crear/actualizar' : 'actualizado(s)'}`,
+    ];
+    if (r.initial?.length) {
+      lines.push(`  Plantillas  : ${r.initial.join(', ')}`);
+    }
+    if (r.removed?.length) {
+      lines.push(`  Limpiados   : ${r.removed.length} archivo(s) retirados del perfil`);
+    }
+    if (r.preserved?.length) {
+      lines.push(`  Preservados : ${r.preserved.join(', ')}`);
+    }
+    if (r.existingSkills?.length) {
+      lines.push(`  Skills ajenos detectados: ${r.existingSkills.join(', ')}`);
+    }
+    if (r.dryRun) {
+      lines.push('  (Sin cambios escritos. Ejecuta sin --dry-run para aplicar.)');
+    } else if (r.history) {
+      lines.push(`  Respaldo ID : ${r.history}`);
+    }
+    return lines.join('\n');
+  }
+
+  if (command === 'uninstall') {
+    const mode = r.dryRun ? '[DRY-RUN] ' : '';
+    const lines = [
+      `${mode}Craft Dev Kit Agent — uninstall`,
+      `  Eliminados  : ${r.removed.length} archivo(s)`,
+      `  Preservados : ${r.preserved.length} archivo(s)`,
+    ];
+    if (r.cleanedExclude) {
+      lines.push('  Exclude Git : bloque local-only retirado de .git/info/exclude');
+    }
+    if (r.history) lines.push(`  Respaldo ID : ${r.history}`);
+    return lines.join('\n');
+  }
+
+  return JSON.stringify(r, null, 2);
+}
+
 try {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -62,12 +112,12 @@ try {
   }
 
   const allowed = {
-    config: ['source'],
-    install: ['project', 'target', 'adapter', 'source', 'profile', 'dry-run'],
-    update: ['project', 'source', 'profile', 'dry-run'],
-    promote: ['project', 'source', 'id', 'file', 'skill', 'expected-hash', 'apply'],
-    uninstall: ['project', 'dry-run'],
-    rollback: ['project', 'id', 'dry-run'],
+    config: ['source', 'json'],
+    install: ['project', 'target', 'adapter', 'source', 'profile', 'local-only', 'dry-run', 'json'],
+    update: ['project', 'source', 'profile', 'dry-run', 'json'],
+    promote: ['project', 'source', 'id', 'file', 'skill', 'expected-hash', 'apply', 'json'],
+    uninstall: ['project', 'dry-run', 'json'],
+    rollback: ['project', 'id', 'dry-run', 'json'],
   }[command];
 
   if (!allowed) {
@@ -86,8 +136,10 @@ try {
       file: { type: 'string', short: 'f' },
       skill: { type: 'string' },
       'expected-hash': { type: 'string' },
+      'local-only': { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       apply: { type: 'boolean' },
+      json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
     allowPositionals: false,
@@ -147,12 +199,17 @@ try {
       target: values.target,
       adapter: values.adapter,
       profile: selectedProfile,
+      localOnly: values['local-only'],
       dryRun: values['dry-run'],
       update: command === 'update',
     });
   }
 
-  console.log(JSON.stringify(result, null, 2));
+  if (process.stdout.isTTY && !values.json) {
+    console.log(formatSummary(command, result));
+  } else {
+    console.log(JSON.stringify(result, null, 2));
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

@@ -12,3 +12,4 @@
 
 - Priorizar convenciones específicas vigentes del proyecto frente a recomendaciones genéricas del kit; resolver contradicciones con el usuario.
 - Los skills craft-* son complemento: inspeccionar skills ajenos antes de duplicar procedimientos. El CLI lista candidatos, no detecta equivalencia semántica.
+- Cuando existan definiciones de roles en `.agents/agents/` (`planner`, `research`, `builder`, `reviewer`), usarlas como referencia de rol y permisos al delegar subagentes (solo lectura para `planner`, `research` y `reviewer`).

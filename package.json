@@ -1,6 +1,6 @@
 {
   "name": "craft-dev-kit-agent",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Kit personal multi-perfil de reglas, skills y memoria para desarrollo asistido",

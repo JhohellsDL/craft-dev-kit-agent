@@ -190,3 +190,58 @@ test('resolveSource hace fallback a defaultSource si source.local.json apunta a 
   const resolved=resolveSource(f.project);
   assert.equal(resolved,defaultSource);
 });
+
+test('local-only escribe bloque en .git/info/exclude, lo preserva en update y lo limpia en uninstall',t=>{
+  const f=fixture(t);
+  put(f.project,'.git/info/exclude','# Regla previa del usuario\n*.local\n');
+  const res=install({...f,profile:'backend',adapter:'antigravity',localOnly:true});
+  assert.equal(res.localOnly,true);
+  const exc=read(f.project,'.git/info/exclude');
+  assert.match(exc,/# Regla previa del usuario/);
+  assert.match(exc,/\.agents\/skills\//);
+  assert.match(exc,/\.agents\/agents\//);
+  assert.match(exc,/\.ai-kit\//);
+  assert.match(exc,/scripts\/validate\.sh/);
+
+  // Update mantiene localOnly=true sin pasarlo de nuevo
+  const upd=install({project:f.project,source:f.source,update:true});
+  assert.equal(upd.localOnly,true);
+
+  // Uninstall limpia el bloque y conserva la regla previa
+  const un=uninstall({project:f.project});
+  assert.equal(un.cleanedExclude,true);
+  const afterUn=read(f.project,'.git/info/exclude');
+  assert.match(afterUn,/# Regla previa del usuario/);
+  assert.doesNotMatch(afterUn,/craft-dev-kit-agent/);
+
+  // Rollback restaura el bloque
+  rollback({project:f.project,id:un.history});
+  assert.match(read(f.project,'.git/info/exclude'),/craft-dev-kit-agent/);
+});
+
+test('update limpia agentes gestionados retirados sin tocar agentes locales ni editados',t=>{
+  const f=fixture(t);
+  install({...f,profile:'backend',adapter:'both'});
+  put(f.project,'.agents/agents/custom-local.md','mi agente local');
+  const editedAgent='.agents/agents/planner.md';
+  put(f.project,editedAgent,'planner personalizado');
+
+  const coreProfilePath=path.join(f.source,'content/profiles/core/profile.json');
+  const coreProfile=JSON.parse(fs.readFileSync(coreProfilePath,'utf8'));
+  coreProfile.agents=['builder','reviewer'];
+  fs.writeFileSync(coreProfilePath,JSON.stringify(coreProfile,null,2));
+
+  const res=install({project:f.project,source:f.source,update:true});
+  // research estaba intacto -> eliminado en ambos adaptadores
+  assert.ok(!fs.existsSync(path.join(f.project,'.agents/agents/research.md')));
+  assert.ok(!fs.existsSync(path.join(f.project,'.github/agents/research.agent.md')));
+  // planner fue editado en Antigravity -> preservado
+  assert.ok(res.preserved.includes(editedAgent));
+  assert.equal(read(f.project,editedAgent),'planner personalizado');
+  // agente local intacto
+  assert.equal(read(f.project,'.agents/agents/custom-local.md'),'mi agente local');
+
+  // Rollback restaura research
+  rollback({project:f.project,id:res.history});
+  assert.ok(fs.existsSync(path.join(f.project,'.agents/agents/research.md')));
+});

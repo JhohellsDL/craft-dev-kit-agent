@@ -1,14 +1,15 @@
-# Arquitectura 0.3
+# Arquitectura 0.4
 
-El kit combina un **motor determinista multi-perfil** (CLI en Node.js sin dependencias externas, distribuible vía `npx`) con un **catálogo modular de skills** separados en **Core agnóstico** y **Perfiles técnicos**.
+El kit combina un **motor determinista multi-perfil** (CLI en Node.js sin dependencias externas, distribuible vía `npx`) con un **catálogo modular de skills y agentes** separados en **Core agnóstico** y **Perfiles técnicos**.
 
 ---
 
 ## 1. Modelo Core + Perfiles
 
 Cada perfil en `content/profiles/<perfil>/profile.json` declara:
-- `extends`: perfil base del que hereda skills, reglas y templates (por defecto `core`).
+- `extends`: perfil base del que hereda skills, agentes, reglas y templates (por defecto `core`).
 - `skills`: lista de skills adicionales desde el catálogo único `content/skills/`.
+- `agents`: lista de roles desde `content/agents/` (`planner`, `research`, `builder`, `reviewer`), generados como `.github/agents/*.agent.md` en Copilot y `.agents/agents/*.md` en Antigravity.
 - `rules`: archivo opcional de reglas técnicas (`rules.md`) que se concatena a las instrucciones del adaptador.
 - `templates`: archivos iniciales opcionales (ej. `scripts/validate.sh`) que se copian solo si no existen en el proyecto destino.
 

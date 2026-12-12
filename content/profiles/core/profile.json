@@ -9,6 +9,12 @@
     "craft-save-learning",
     "craft-write-tests"
   ],
+  "agents": [
+    "planner",
+    "research",
+    "builder",
+    "reviewer"
+  ],
   "templates": {
     "scripts/validate.sh": "templates/validate.sh"
   }

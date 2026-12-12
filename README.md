@@ -1,6 +1,6 @@
-# Craft Dev Kit Agent 0.3.0
+# Craft Dev Kit Agent 0.4.0
 
-Kit personal multi-perfil para **Antigravity** y **GitHub Copilot**: reglas, skills modulares (Core + Perfiles), validación determinista (`scripts/validate.sh`) y memoria persistente en archivos. Sin dependencias npm externas. Node.js >=22.
+Kit personal multi-perfil para **Antigravity** y **GitHub Copilot**: reglas, skills modulares (Core + Perfiles), agentes por rol (`planner`, `research`, `builder`, `reviewer`), validación determinista (`scripts/validate.sh`) y memoria persistente en archivos. Sin dependencias npm externas. Node.js >=22.
 
 ## ¿Cómo funciona el kit?
 
@@ -45,9 +45,12 @@ npx github:jhohellsdl/craft-dev-kit-agent install --profile frontend --adapter c
 
 # Solo Core agnóstico
 npx github:jhohellsdl/craft-dev-kit-agent install --profile core --adapter antigravity
+
+# Modo stealth para repos corporativos (excluye archivos del kit en .git/info/exclude sin tocar .gitignore)
+npx github:jhohellsdl/craft-dev-kit-agent install --profile backend --adapter antigravity --local-only
 ```
 
-> Si omites `--profile` en una terminal interactiva, el CLI mostrará un selector de perfil. Puedes añadir `--dry-run` para previsualizar sin escribir archivos.
+> Si omites `--profile` en una terminal interactiva, el CLI mostrará un selector de perfil. Añade `--dry-run` para previsualizar archivos gestionados y plantillas iniciales sin escribir nada, o `--json` para salida estructurada.
 
 ### Actualizar un proyecto existente
 

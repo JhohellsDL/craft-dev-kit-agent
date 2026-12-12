@@ -1,4 +1,6 @@
 {
   "instructions": ".agents/rules/craft-dev-kit.md",
-  "skills": ".agents/skills"
+  "skills": ".agents/skills",
+  "agents": ".agents/agents",
+  "agentExt": ".md"
 }

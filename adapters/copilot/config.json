@@ -1,4 +1,6 @@
 {
   "instructions": ".github/instructions/craft-dev-kit.instructions.md",
-  "skills": ".agents/skills"
+  "skills": ".agents/skills",
+  "agents": ".github/agents",
+  "agentExt": ".agent.md"
 }

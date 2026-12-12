@@ -101,10 +101,41 @@ test('override de template validate.sh por perfil reemplaza el template base de 
   assert.match(read(f.project,'scripts/validate.sh'),/backend-custom/);
 });
 
-test('dry-run no crea memoria ni instrucciones',t=>{
+test('dry-run no crea memoria ni instrucciones y reporta initial, agents y localOnly',t=>{
   const f=fixture(t);
-  assert.ok(install({...f,dryRun:true}).changed.length);
+  const res=install({...f,profile:'backend',adapter:'antigravity',dryRun:true});
+  assert.ok(res.changed.length);
+  assert.deepEqual(res.agents,['planner','research','builder','reviewer']);
+  assert.equal(res.localOnly,false);
+  assert.ok(res.initial.includes('scripts/validate.sh'));
+  assert.ok(res.initial.includes('.ai-kit/local-rules.md'));
+  assert.ok(res.initial.includes('.ai-kit/memory/progress.md'));
   assert.deepEqual(fs.readdirSync(f.project),['package.json']);
+});
+
+test('install copia los 4 agentes en el formato de cada adaptador',t=>{
+  const f=fixture(t);
+  install({...f,profile:'backend',adapter:'both'});
+  for(const role of ['planner','research','builder','reviewer']){
+    assert.ok(fs.existsSync(path.join(f.project,`.agents/agents/${role}.md`)),`Falta agente Antigravity ${role}`);
+    assert.ok(fs.existsSync(path.join(f.project,`.github/agents/${role}.agent.md`)),`Falta agente Copilot ${role}`);
+  }
+  const manifest=JSON.parse(read(f.project,'.ai-kit/manifest.json'));
+  assert.deepEqual(manifest.agents,['planner','research','builder','reviewer']);
+});
+
+test('local-only rechaza proyectos sin repositorio Git (.git)',t=>{
+  const f=fixture(t);
+  assert.throws(()=>install({...f,profile:'backend',localOnly:true}),/repositorio Git/);
+});
+
+test('agentes tienen frontmatter válido con name, description y tools',()=>{
+  for(const file of fs.readdirSync(path.join(defaultSource,'content/agents')).filter((f)=>f.endsWith('.md'))){
+    const name=file.replace(/\.md$/,'');
+    const s=read(defaultSource,`content/agents/${file}`);
+    assert.ok(s.startsWith(`---\nname: ${name}\ndescription: "`));
+    assert.match(s,/tools:\s*\[/);
+  }
 });
 
 test('update preserva memoria y reglas locales al cambiar fuente',t=>{
